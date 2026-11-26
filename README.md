@@ -30,7 +30,7 @@ Google or Tailscale.
 | **Remote access** | Optional [Tailscale](https://tailscale.com) (WireGuard-based private network, no port forwarding) |
 | **Firewall** | `ufw`: SSH (22) and RDP (3389) only from your LAN and Tailscale; every other incoming connection is dropped |
 | **SSH hardening** | X11, TCP and agent forwarding off (`/etc/ssh/sshd_config.d/10-always-on-box-hardening.conf`, checked with `sshd -t`); RDP TLS key kept at mode 600 |
-| **Self-healing** | Daily reboot at a time you pick; health checks every 5 min (network, GDM, Tailscale, RDP, Chrome, Claude Desktop, disk, temperature); reboot on kernel panic; Intel hardware watchdog |
+| **Self-healing** | Daily reboot at a time you pick; health checks every 5 min (network, GDM, Tailscale, RDP, Chrome, Claude Desktop, disk, temperature); reboot on kernel panic or lockup; boot guard for a stuck boot; Intel hardware watchdog |
 | **Debloat** | Optional removal of snaps (incl. Firefox), printing, Bluetooth, modem manager, telemetry/crash reporting, VM/cloud tooling and unused desktop apps (≈ 280 packages, ~4 GB) |
 | **Monitoring** | Optional `btop` window at login (refresh 3 s, ~1 % CPU) |
 | **Housekeeping** | Journal capped at 200 MB, file indexing off, Chrome without the "Restore pages?" bubble and without background-tab throttling |
@@ -184,7 +184,8 @@ Fixed by the installer: forwarding is off in SSH, and the RDP TLS key is created
 | Daily reboot | `daily-reboot.timer` at your chosen time. It waits up to 30 min if apt/dpkg is busy. No catch-up reboot if the box was off |
 | `keepalive-system` (root, every 5 min) | Pings the gateway and 1.1.1.1. After 2 and 4 failures it restarts NetworkManager; after 6 (~30 min offline) it reboots, at most once per 6 h. It also restarts GDM if needed and restarts `tailscaled` if Tailscale is not `Running`. When `/` is over 90 % full it vacuums the journal and runs `apt clean`. It logs warnings at ≥ 90 °C CPU or < 500 MB available RAM |
 | `keepalive-user` (session, every 5 min) | Restarts GNOME Remote Desktop, Chrome and Claude Desktop if they are not running. Waits 5 min after boot |
-| Kernel | `kernel.panic=10`, `panic_on_oops=1`, `softlockup_panic=1`: reboot 10 s after a panic or lockup |
+| Kernel | `kernel.panic=10`, `panic_on_oops=1`, `softlockup_panic=1`, `hardlockup_panic=1`: reboot 10 s after a panic or a soft or hard lockup |
+| Boot guard | `boot-guard.service` checks 10 min after boot that `graphical.target` and GDM are up; if not, it forces a reset. It stops after 3 resets in a row, so a box that never boots stays reachable over SSH. Log: `journalctl -u boot-guard` |
 | Hardware watchdog | Intel TCO (`iTCO_wdt`), with systemd `RuntimeWatchdogSec=60`. A full freeze longer than 60 s triggers a hardware reset. Skipped automatically on machines without it |
 
 Logs: `journalctl -t keepalive -t daily-reboot` and `journalctl --user -t keepalive-user`.
@@ -219,11 +220,17 @@ test machine the Wi-Fi card kept logging PCIe AER errors.
 
 ### Virtual monitor
 
-The kernel is told to treat the first HDMI connector as connected (`video=HDMI-A-1:1920x1080@75e`)
-and to load a bundled 128-byte EDID (`drm.edid_firmware=...`). The EDID goes into the initramfs
+The kernel is told to treat the first HDMI connector as connected (`video=HDMI-A-1:1920x1080@60e`)
+and to load a bundled 128-byte EDID (`drm.edid_firmware=...`) that offers only the standard
+1920×1080 at 60 Hz mode. `i915.enable_dc=0` turns off the display power-saving states. The EDID goes into the initramfs
 through dracut or initramfs-tools, and the kernel arguments go into
 `/etc/default/grub.d/99-virtual-display.cfg`. This requires GRUB. A real monitor plugged in later
 still works.
+
+**Why 60 Hz:** the first version used 1920×1080 at 75 Hz. On the first boot of a new kernel the
+Intel driver failed to lock its display PLL (`DPLL0 not locked`, warnings in `skl_dpll0_update`
+and `gen9_disable_dc_states`) and the boot hung for good. PID 1 was still alive, so the hardware
+watchdog never fired. The standard 60 Hz mode, `i915.enable_dc=0` and the boot guard address that.
 
 ## Everyday commands
 

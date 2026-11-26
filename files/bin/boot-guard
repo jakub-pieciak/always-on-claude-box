@@ -1,0 +1,15 @@
+#!/bin/sh
+# Reset the box if the desktop (graphical.target + gdm) is not up 10 minutes after boot.
+# Stops after 3 guard resets in a row, so a box that never boots stays reachable over SSH.
+state=/var/lib/boot-guard/count
+mkdir -p /var/lib/boot-guard
+sleep 600
+if systemctl is-active -q graphical.target && systemctl is-active -q gdm.service; then
+  echo 0 > "$state"; echo "boot OK"; exit 0
+fi
+n=$(cat "$state" 2>/dev/null || echo 0)
+if [ "$n" -ge 3 ]; then echo "boot stuck, but $n guard resets in a row: giving up"; exit 1; fi
+echo $((n + 1)) > "$state"; sync
+echo "boot stuck after 10 min (reset $((n + 1))/3); jobs:"; systemctl list-jobs --no-pager | head -20
+sleep 2
+echo s > /proc/sysrq-trigger; sleep 2; echo b > /proc/sysrq-trigger

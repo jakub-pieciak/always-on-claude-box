@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Unattended operation: daily reboot, health checks every 5 min, auto-reboot after a kernel
-# panic, hardware watchdog for full freezes.
+# panic, hardware watchdog for full freezes, boot guard for a boot that gets stuck.
 
 module_uptime() {
   local files="$REPO_DIR/files/bin"
@@ -65,7 +65,7 @@ WantedBy=timers.target
 U
 
   step "Reboot automatically after a kernel panic or lockup"
-  printf 'kernel.panic = 10\nkernel.panic_on_oops = 1\nkernel.softlockup_panic = 1\n' \
+  printf 'kernel.panic = 10\nkernel.panic_on_oops = 1\nkernel.softlockup_panic = 1\nkernel.hardlockup_panic = 1\n' \
     | put /etc/sysctl.d/90-keepalive.conf 644 root
   run sudo sysctl -q --system
 
@@ -101,10 +101,28 @@ U
     warn "No Intel TCO watchdog on this machine; skipping (kernel-panic reboot still applies)."
   fi
 
+  step "Boot guard: reset if the desktop is not up 10 min after boot"
+  # A boot can get stuck with PID 1 alive (e.g. a graphics driver hang), which the hardware
+  # watchdog does not catch. At most 3 guard resets in a row, then it leaves the box for SSH.
+  put /usr/local/sbin/boot-guard 755 root < "$files/boot-guard"
+  put /etc/systemd/system/boot-guard.service 644 root <<'U'
+[Unit]
+Description=Reset the box if boot does not reach the desktop within 10 minutes
+DefaultDependencies=no
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/boot-guard
+
+[Install]
+WantedBy=sysinit.target
+U
+
   step "Enabling timers"
   run sudo systemctl daemon-reload
   run sudo systemctl enable --now daily-reboot.timer keepalive-system.timer
   $WATCHDOG && run sudo systemctl enable watchdog-load.service
+  run sudo systemctl enable boot-guard.service
   run systemctl --user daemon-reload
   run systemctl --user enable --now keepalive-user.timer
 }
